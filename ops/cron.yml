@@ -1,0 +1,13 @@
+name: Send due reminders
+on:
+  schedule:
+    - cron: "*/5 * * * *" # GitHub's minimum is ~5 min. For every-minute runs use cron-job.org (see README).
+  workflow_dispatch: {}
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call the scheduler
+        run: |
+          curl -fsS -X POST "${{ secrets.APP_URL }}/api/cron/send-reminders" \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}"
