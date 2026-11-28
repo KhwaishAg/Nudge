@@ -1,15 +1,12 @@
-import { cookies } from "next/headers";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { SignJWT, jwtVerify } from "jose";
-import bcrypt from "bcryptjs";
 import { randomBytes } from "node:crypto";
-import { one } from "./db";
-
-const COOKIE = "nudge_session";
-const MAX_AGE = 60 * 60 * 24 * 14;
+import { one, query } from "./db";
+import { getAuth } from "./better";
 
 export type Workspace = {
   id: string;
+  user_id: string | null;
   name: string;
   email: string;
   api_key: string;
@@ -17,60 +14,36 @@ export type Workspace = {
   created_at: Date;
 };
 
-function secret() {
-  const s = process.env.SESSION_SECRET;
-  if (!s || s.length < 16) throw new Error("SESSION_SECRET must be set (16+ chars)");
-  return new TextEncoder().encode(s);
-}
+const COLS = "id, user_id, name, email, api_key, sender_name, created_at";
 
 export function newApiKey() {
   return `ndg_${randomBytes(20).toString("hex")}`;
 }
 
-export async function hashPassword(pw: string) {
-  return bcrypt.hash(pw, 10);
+export function isDemoEmail(email: string) {
+  return email.toLowerCase() === (process.env.DEMO_EMAIL || "demo@nudge.app").toLowerCase();
 }
 
-export async function verifyPassword(pw: string, hash: string) {
-  return bcrypt.compare(pw, hash);
-}
-
-export async function startSession(workspaceId: string) {
-  const token = await new SignJWT({ wid: workspaceId })
-    .setProtectedHeader({ alg: "HS256" })
-    .setIssuedAt()
-    .setExpirationTime(`${MAX_AGE}s`)
-    .sign(secret());
-  const jar = await cookies();
-  jar.set(COOKIE, token, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    maxAge: MAX_AGE,
-  });
-}
-
-export async function endSession() {
-  const jar = await cookies();
-  jar.delete(COOKIE);
-}
-
+/** The signed-in workspace (Better Auth session → workspace). Creates one on first sight of a user. */
 export async function currentWorkspace(): Promise<Workspace | null> {
-  const jar = await cookies();
-  const token = jar.get(COOKIE)?.value;
-  if (!token) return null;
+  let session;
   try {
-    const { payload } = await jwtVerify(token, secret());
-    const wid = payload.wid as string | undefined;
-    if (!wid) return null;
-    return await one<Workspace>(
-      "SELECT id, name, email, api_key, sender_name, created_at FROM workspaces WHERE id = $1",
-      [wid]
-    );
+    session = await getAuth().api.getSession({ headers: await headers() });
   } catch {
     return null;
   }
+  if (!session?.user) return null;
+  const { id: userId, email, name } = session.user;
+  const existing = await one<Workspace>(`SELECT ${COLS} FROM workspaces WHERE user_id = $1`, [userId]);
+  if (existing) return existing;
+  // A Better Auth user without a workspace yet (e.g. created elsewhere): give them one.
+  const rows = await query<Workspace>(
+    `INSERT INTO workspaces (user_id, name, email, api_key, sender_name)
+     VALUES ($1,$2,$3,$4,$2) ON CONFLICT (email) DO UPDATE SET user_id = EXCLUDED.user_id
+     RETURNING ${COLS}`,
+    [userId, name || email.split("@")[0], email.toLowerCase(), newApiKey()]
+  );
+  return rows[0] ?? null;
 }
 
 export async function requireWorkspace(): Promise<Workspace> {
@@ -81,8 +54,5 @@ export async function requireWorkspace(): Promise<Workspace> {
 
 export async function workspaceByApiKey(key: string): Promise<Workspace | null> {
   if (!key || !key.startsWith("ndg_")) return null;
-  return one<Workspace>(
-    "SELECT id, name, email, api_key, sender_name, created_at FROM workspaces WHERE api_key = $1",
-    [key]
-  );
+  return one<Workspace>(`SELECT ${COLS} FROM workspaces WHERE api_key = $1`, [key]);
 }

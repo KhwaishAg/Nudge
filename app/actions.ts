@@ -1,16 +1,11 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { one, query } from "@/lib/db";
-import {
-  endSession,
-  hashPassword,
-  newApiKey,
-  requireWorkspace,
-  startSession,
-  verifyPassword,
-} from "@/lib/auth";
+import { newApiKey, requireWorkspace } from "@/lib/auth";
+import { getAuth } from "@/lib/better";
 import {
   acceptExtension,
   addEvent,
@@ -35,7 +30,14 @@ const go = (path: string, params: Record<string, string> = {}) => {
   redirect(qs ? `${path}?${qs}` : path);
 };
 
-/* ---------- auth ---------- */
+/* ---------- auth (Better Auth) ---------- */
+
+function authMessage(e: unknown, fallback: string) {
+  const msg = e instanceof Error ? e.message : "";
+  if (/exist/i.test(msg)) return "That email already has an account. Log in instead.";
+  if (/invalid/i.test(msg) || /password/i.test(msg)) return msg.includes("short") ? "Password needs at least 8 characters." : "Wrong email or password.";
+  return msg && !msg.includes("NEXT_") ? msg : fallback;
+}
 
 export async function signupAction(f: FormData) {
   const name = str(f, "name");
@@ -44,41 +46,59 @@ export async function signupAction(f: FormData) {
   if (!name) go("/signup", { error: "Tell us your business name." });
   if (!emailOk(email)) go("/signup", { error: "That email doesn't look right." });
   if (password.length < 8) go("/signup", { error: "Password needs at least 8 characters." });
-  const exists = await one("SELECT 1 FROM workspaces WHERE email=$1", [email]);
-  if (exists) go("/signup", { error: "That email already has a workspace. Log in instead." });
-  const [ws] = await query<{ id: string }>(
-    `INSERT INTO workspaces (name, email, password_hash, api_key, sender_name) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
-    [name, email, await hashPassword(password), newApiKey(), name]
-  );
-  await startSession(ws.id);
+  let error = "";
+  try {
+    const res = await getAuth().api.signUpEmail({ body: { name, email, password } });
+    await query(
+      `INSERT INTO workspaces (user_id, name, email, api_key, sender_name) VALUES ($1,$2,$3,$4,$2)
+       ON CONFLICT (email) DO UPDATE SET user_id = EXCLUDED.user_id`,
+      [res.user.id, name, email, newApiKey()]
+    );
+  } catch (e) {
+    error = authMessage(e, "Couldn't create the account. Try again.");
+  }
+  if (error) go("/signup", { error });
   go("/dashboard/connect", { welcome: "1" });
 }
 
 export async function loginAction(f: FormData) {
   const email = str(f, "email").toLowerCase();
   const password = String(f.get("password") ?? "");
-  const ws = await one<{ id: string; password_hash: string }>(
-    "SELECT id, password_hash FROM workspaces WHERE email=$1",
-    [email]
-  );
-  if (!ws || !(await verifyPassword(password, ws.password_hash))) {
-    go("/login", { error: "Wrong email or password." });
+  let error = "";
+  try {
+    await getAuth().api.signInEmail({ body: { email, password } });
+  } catch {
+    error = "Wrong email or password.";
   }
-  await startSession(ws!.id);
+  if (error) go("/login", { error });
   go("/dashboard");
 }
 
 export async function demoLoginAction() {
   const email = (process.env.DEMO_EMAIL || "demo@nudge.app").toLowerCase();
-  const ws = await one<{ id: string }>("SELECT id FROM workspaces WHERE email=$1", [email]);
-  if (!ws) go("/login", { error: "Demo workspace isn't set up yet. Run the seed script." });
-  await startSession(ws!.id);
+  const password = process.env.DEMO_PASSWORD || "nudge-demo";
+  let error = "";
+  try {
+    await getAuth().api.signInEmail({ body: { email, password } });
+  } catch {
+    error = "Demo workspace isn't set up yet. Run the seed script.";
+  }
+  if (error) go("/login", { error });
   go("/dashboard");
 }
 
 export async function logoutAction() {
-  await endSession();
+  try {
+    await getAuth().api.signOut({ headers: await headers() });
+  } catch {}
   go("/");
+}
+
+export async function leaveDemoAction() {
+  try {
+    await getAuth().api.signOut({ headers: await headers() });
+  } catch {}
+  go("/signup");
 }
 
 /* ---------- invoices ---------- */

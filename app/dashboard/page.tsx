@@ -39,9 +39,14 @@ export default async function Dashboard({
       <PageTitle
         sub="Everything Claude has handed over, and what Nudge is doing about it."
         right={
-          <Link href="/dashboard/new" className="btn btn-chilli">
-            + New invoice
-          </Link>
+          <div className="flex gap-3">
+            <a href="/dashboard/export" className="btn btn-paper">
+              ⬇ Export CSV
+            </a>
+            <Link href="/dashboard/new" className="btn btn-chilli">
+              + New invoice
+            </Link>
+          </div>
         }
       >
         Paisa tracker

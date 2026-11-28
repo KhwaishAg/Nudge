@@ -1,13 +1,17 @@
 import { readFileSync } from "node:fs";
-import { Client } from "pg";
+import { getMigrations } from "better-auth/db/migration";
+import { makeAuth } from "../lib/better";
+import { pool } from "../lib/db";
 
 async function main() {
-  const url = process.env.DATABASE_URL;
-  if (!url) throw new Error("Set DATABASE_URL first (see .env.example)");
-  const client = new Client({ connectionString: url });
-  await client.connect();
-  await client.query(readFileSync("db/schema.sql", "utf8"));
-  await client.end();
+  if (!process.env.DATABASE_URL) throw new Error("Set DATABASE_URL first (see .env.example)");
+  // 1. Better Auth tables (user, session, account, verification)
+  const auth = makeAuth({ next: false });
+  const { runMigrations } = await getMigrations(auth.options);
+  await runMigrations();
+  // 2. Nudge tables
+  await pool().query(readFileSync("db/schema.sql", "utf8"));
+  await pool().end();
   console.log("✓ Database schema is ready");
 }
 main().catch((e) => {

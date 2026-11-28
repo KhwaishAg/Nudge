@@ -9,13 +9,13 @@ customer's own plan; Nudge only stores, schedules, sends and serves pages.
 
 ## Stack
 Next.js 16 (App Router, TypeScript) · Postgres (`pg`, plain SQL) · MCP TypeScript SDK (Streamable HTTP, stateless) ·
-Resend (email) · Tailwind v4 + custom neo-brutalist design system · deployed on Vercel.
+Better Auth (email + password) · Resend (email) · Tailwind v4 + custom neo-brutalist design system · deployed on Vercel.
 
 ## 1. Run locally
 ```bash
 npm install
 cp .env.example .env       # fill in DATABASE_URL, SESSION_SECRET, CRON_SECRET (and RESEND_API_KEY if you have it)
-npm run db:setup           # creates the tables (safe to re-run)
+npm run db:setup           # creates the Better Auth + Nudge tables (safe to re-run)
 npm run seed               # demo workspace: demo@nudge.app / nudge-demo
 npm run dev                # http://localhost:3000
 ```
@@ -33,7 +33,7 @@ Without `RESEND_API_KEY`, emails are **simulated** in dev (logged + shown on the
 5. **Scheduler** (reminders are sent by hitting one endpoint every minute):
    - Easiest/most precise: [cron-job.org](https://cron-job.org), a job every minute: `POST https://YOUR_APP/api/cron/send-reminders`
      with header `Authorization: Bearer <CRON_SECRET>`.
-   - Or use the included GitHub Action: move `ops/cron.yml` to `.github/workflows/cron.yml` (runs about every 5 min) and add repo secrets `APP_URL` and `CRON_SECRET`.
+   - Or use the included GitHub Action (`.github/workflows/cron.yml`, runs about every 5 min). Add repo secrets `APP_URL` and `CRON_SECRET`.
    - For demos you can also press **Run scheduler now** on the Connect page.
 
 ## 3. Connect Claude
@@ -59,7 +59,12 @@ Try: *"Here's an invoice for ₹25,000 from Acme Studios (accounts@acme.com), du
 - `app/i/[token]`: the public client page (unguessable token, `noindex`).
 - `db/schema.sql`: the whole schema.
 
+## Extras
+- **Export CSV** on the dashboard downloads all invoices.
+- The shared **demo workspace** shows a banner and never sends real email (reminders are simulated), because anyone can use it.
+- Safeguards: max 30 reminder emails per workspace per 24h; max 5 client "paid/extension" actions per invoice per hour.
+
 ## Security notes
+- Login/signup use **Better Auth** (scrypt password hashing, httpOnly session cookies). Each user owns one workspace.
 - The MCP link is a secret; **Rotate key** on the Connect page invalidates it.
-- Passwords are bcrypt-hashed; sessions are signed, httpOnly cookies.
 - Reminders from a client click never mark an invoice paid; only the owner can.

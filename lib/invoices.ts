@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { one, query, tx } from "./db";
 import { addDays, dateLabel, money, todayIST } from "./format";
-import { ownerNoticeEmail, reminderEmail, sendMail } from "./email";
+import { ownerNoticeEmail, reminderEmail, sendMail, type MailResult } from "./email";
 
 export type InvoiceStatus = "UNPAID" | "PAYMENT_REPORTED" | "EXTENSION_REQUESTED" | "PAID";
 export type DisplayStatus = InvoiceStatus | "OVERDUE";
@@ -443,6 +443,21 @@ export async function ownedReminder(workspaceId: string, reminderId: string) {
 
 /* ---------- sending ---------- */
 
+export const DAILY_SEND_LIMIT = 30;
+
+export function isDemoWorkspace(email: string) {
+  return email.toLowerCase() === (process.env.DEMO_EMAIL || "demo@nudge.app").toLowerCase();
+}
+
+async function sentLast24h(workspaceId: string) {
+  const row = await one<{ n: number }>(
+    `SELECT count(*)::int AS n FROM reminders r JOIN invoices i ON i.id=r.invoice_id
+     WHERE i.workspace_id=$1 AND r.status='SENT' AND r.sent_at > now() - interval '24 hours'`,
+    [workspaceId]
+  );
+  return row?.n ?? 0;
+}
+
 export async function deliverReminder(reminderId: string, origin?: string) {
   const row = await one<ReminderRow & { workspace_name: string; sender_name: string | null; ws_email: string }>(
     `SELECT r.*, w.name AS workspace_name, w.sender_name, w.email AS ws_email
@@ -464,14 +479,22 @@ export async function deliverReminder(reminderId: string, origin?: string) {
     number: inv.number,
     senderName: sender,
   });
-  const res = await sendMail({
-    to: inv.client_email,
-    subject,
-    text: mail.text,
-    html: mail.html,
-    replyTo: row.ws_email,
-    fromName: sender,
-  });
+  let res: MailResult;
+  if (isDemoWorkspace(row.ws_email)) {
+    // The shared demo workspace never sends real email (anyone can type any address into it).
+    res = { ok: true, simulated: true };
+  } else if ((await sentLast24h(inv.workspace_id)) >= DAILY_SEND_LIMIT) {
+    res = { ok: false, error: `Daily sending limit reached (${DAILY_SEND_LIMIT} emails per 24h)` };
+  } else {
+    res = await sendMail({
+      to: inv.client_email,
+      subject,
+      text: mail.text,
+      html: mail.html,
+      replyTo: row.ws_email,
+      fromName: sender,
+    });
+  }
   if (res.ok) {
     await query(`UPDATE reminders SET status='SENT', sent_at=now(), error=NULL WHERE id=$1`, [reminderId]);
     await addEvent(
@@ -580,6 +603,7 @@ export async function recordOpen(inv: InvoiceRow) {
 }
 
 async function notifyOwner(inv: InvoiceRow & { ws_email: string }, heading: string, lines: string[], origin?: string) {
+  if (isDemoWorkspace(inv.ws_email)) return;
   const mail = ownerNoticeEmail({
     heading,
     lines,
@@ -588,10 +612,20 @@ async function notifyOwner(inv: InvoiceRow & { ws_email: string }, heading: stri
   await sendMail({ to: inv.ws_email, subject: `${heading} (${inv.number})`, text: mail.text, html: mail.html });
 }
 
+async function tooManyClientActions(invoiceId: string) {
+  const row = await one<{ n: number }>(
+    `SELECT count(*)::int AS n FROM invoice_events
+     WHERE invoice_id=$1 AND type IN ('PAYMENT_REPORTED','EXTENSION_REQUESTED') AND created_at > now() - interval '1 hour'`,
+    [invoiceId]
+  );
+  return (row?.n ?? 0) >= 5;
+}
+
 export async function reportPayment(token: string, note: string, origin?: string) {
   const inv = await getByToken(token);
   if (!inv) throw new Error("Invoice not found");
   if (inv.status === "PAID") return;
+  if (await tooManyClientActions(inv.id)) return;
   await query(
     `UPDATE invoices SET status='PAYMENT_REPORTED', payment_note=$2, reported_at=now(), updated_at=now() WHERE id=$1`,
     [inv.id, note || null]
@@ -609,6 +643,7 @@ export async function requestExtension(token: string, date: string, note: string
   const inv = await getByToken(token);
   if (!inv) throw new Error("Invoice not found");
   if (inv.status === "PAID") return;
+  if (await tooManyClientActions(inv.id)) return;
   await query(
     `UPDATE invoices SET status='EXTENSION_REQUESTED', requested_date=$2, extension_note=$3, updated_at=now() WHERE id=$1`,
     [inv.id, date || null, note || null]

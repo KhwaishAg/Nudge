@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
   id            TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
   name          TEXT NOT NULL,
   email         TEXT NOT NULL UNIQUE,
-  password_hash TEXT NOT NULL,
+  password_hash TEXT,
   api_key       TEXT NOT NULL UNIQUE,
   sender_name   TEXT,
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -60,3 +60,8 @@ CREATE TABLE IF NOT EXISTS invoice_events (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS invoice_events_idx ON invoice_events (invoice_id, created_at);
+
+-- Better Auth integration: each workspace belongs to one Better Auth user.
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS user_id TEXT;
+ALTER TABLE workspaces ALTER COLUMN password_hash DROP NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS workspaces_user_id_idx ON workspaces (user_id);

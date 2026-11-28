@@ -1,4 +1,5 @@
-import { hashPassword, newApiKey } from "../lib/auth";
+import { makeAuth } from "../lib/better";
+import { newApiKey } from "../lib/auth";
 import { one, pool, query } from "../lib/db";
 import { createInvoice, markPaid, reportPayment, requestExtension, DEFAULT_REMINDERS, addEvent } from "../lib/invoices";
 import { addDays, todayIST } from "../lib/format";
@@ -8,13 +9,15 @@ const PASSWORD = process.env.DEMO_PASSWORD || "nudge-demo";
 
 async function main() {
   const existing = await one<{ id: string }>("SELECT id FROM workspaces WHERE email=$1", [EMAIL]);
-  if (existing) {
-    await query("DELETE FROM workspaces WHERE id=$1", [existing.id]);
-  }
+  if (existing) await query("DELETE FROM workspaces WHERE id=$1", [existing.id]);
+  await query(`DELETE FROM "user" WHERE email=$1`, [EMAIL]);
+
+  const auth = makeAuth({ next: false });
+  const signup = await auth.api.signUpEmail({ body: { name: "Pixel & Co. Studio", email: EMAIL, password: PASSWORD } });
   const [ws] = await query<{ id: string; api_key: string }>(
-    `INSERT INTO workspaces (name, email, password_hash, api_key, sender_name)
-     VALUES ('Pixel & Co. Studio', $1, $2, $3, 'Pixel & Co.') RETURNING id, api_key`,
-    [EMAIL, await hashPassword(PASSWORD), process.env.DEMO_API_KEY || newApiKey()]
+    `INSERT INTO workspaces (user_id, name, email, api_key, sender_name)
+     VALUES ($1, 'Pixel & Co. Studio', $2, $3, 'Pixel & Co.') RETURNING id, api_key`,
+    [signup.user.id, EMAIL, process.env.DEMO_API_KEY || newApiKey()]
   );
   const t = todayIST();
   const rem = (shift: number) => DEFAULT_REMINDERS.map((r, i) => ({ ...r, days_from_due: (r.days_from_due ?? 0) + shift - shift + i * 3 }));
